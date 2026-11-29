@@ -1,4 +1,5 @@
 import { signalingSocket, registerPeer, request } from './signaling.js';
+import { createGroupNetworkTransport } from './groupNetworkTransport.js';
 import { createConnectionManager } from './connection-manager.js';
 import { createReliableService } from './reliable.js';
 import { createHistory, browserStorage } from './history.js';
@@ -11,6 +12,7 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
   let seen = new Set();
   let owner = null;
   let desired = null;
+  let logicalClock = 0;
   let messageSession = crypto.randomUUID();
   let epoch = 0;
   let stops = [];
@@ -20,7 +22,15 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
   const publish = changes => { state = { ...state, ...changes }; for (const fn of listeners) fn(); };
   const history = createHistory({ storage, onError: message => publish({ error: message }) });
   const persist = () => { if (owner) history.save(owner, state.messages, seen); };
-  const setMessages = messages => { publish({ messages: orderMessages(messages).slice(-2000) }); persist(); };
+  // Local display positions do not trust the sender's wall clock. Delivery ACKs
+  // retain the position; only a newly appended message receives a new one.
+  const setMessages = messages => {
+    let position = Math.max(0, ...messages.map(m => Number.isSafeInteger(m.localOrder) ? m.localOrder : 0));
+    const positioned = messages.map(m => Number.isSafeInteger(m.localOrder) && m.localOrder > 0
+      ? m : { ...m, localOrder: ++position });
+    publish({ messages: orderMessages(positioned).slice(-2000) });
+    persist();
+  };
   const updateDelivery = (packet, status, error = null, deliveryMode = null) => {
     setMessages(state.messages.map(row => {
       if (row.senderId !== packet.senderId || row.messageId !== packet.messageId || row.sessionId !== packet.sessionId || !row.deliveries?.[packet.receiverId]) return row;
@@ -38,6 +48,7 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
   };
   const receive = async ({ peerId, message, deliveryMode }) => {
     if (!state.currentPeer || !validatePacket(message) || message.senderId !== peerId || message.receiverId !== owner || message.deliveryMode !== deliveryMode) return;
+    if (['GROUP_RPC', 'GROUP_RPC_ACK'].includes(message.type)) return; // Group adapter handles these; never enter private history.
     if (message.type === 'ACK') {
       const row = state.messages.find(row => row.messageId === message.ackFor && row.senderId === owner && row.sessionId === message.sessionId && row.deliveries?.[peerId]);
       if (!row) return;
@@ -45,11 +56,12 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
       updateDelivery({ ...row, receiverId: peerId }, 'RECEIVED', null, deliveryMode);
       return;
     }
+    logicalClock = Math.max(logicalClock, message.logicalTime || 0) + 1;
     const key = messageKey(message);
     if (!seen.has(key)) {
       seen.add(key);
       if (seen.size > 10000) seen.delete(seen.values().next().value);
-      setMessages([...state.messages, message]);
+      setMessages([...state.messages, { ...message, logicalTime: message.logicalTime || logicalClock, localOrder: undefined }]);
     }
     // ACK again for duplicates, after the message has entered local history.
     const ack = createAckMessage({ senderId: owner, receiverId: peerId, sessionId: message.sessionId, ackFor: message.messageId });
@@ -77,6 +89,8 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
     epoch++; messageSession = crypto.randomUUID(); sequences.clear();
     owner = result.peer.peerId;
     const loaded = history.load(owner);
+    logicalClock = Math.max(0, ...loaded.messages.map((m,i) => m.logicalTime || i + 1));
+    loaded.messages = loaded.messages.map((m,i) => ({ ...m, logicalTime: m.logicalTime || i + 1 }));
     seen = new Set([...loaded.seen, ...loaded.messages.filter(m => m.senderId !== owner).map(messageKey)]);
     publish({ currentPeer: result.peer, messages: loaded.messages, error: '', routes: {} });
     desired = { peerId: result.peer.peerId, displayName: result.peer.displayName };
@@ -90,6 +104,13 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
   return {
     getState: () => state,
     getIdentity: () => desired,
+    createGroupTransport(onReceive) {
+      if (!state.currentPeer) throw new Error('ChÆ°a tham gia máº¡ng.');
+      const capturedOwner = owner, capturedEpoch = epoch;
+      return createGroupNetworkTransport({ peerId: capturedOwner, manager, onReceive,
+        isCurrent: () => owner === capturedOwner && epoch === capturedEpoch && !!state.currentPeer,
+        isOnline: id => state.onlinePeers.some(p => p.peerId === id) });
+    },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     start() {
       if (stops.length) return;
@@ -117,6 +138,7 @@ export function createChatClient({ socket = signalingSocket, manager = createCon
     sendPrivate(receiverId, content) {
       if (!state.currentPeer || receiverId === owner) throw new Error('Người nhận không hợp lệ.');
       const packet = createChatMessage({ senderId: owner, receiverId, sessionId: messageSession, sequence: nextSequence(`peer:${receiverId}`), content });
+      packet.logicalTime = ++logicalClock;
       setMessages([...state.messages, { ...packet, deliveries: { [receiverId]: { status: 'SENDING', deliveryMode: 'DIRECT', error: null } } }]);
       dispatch(packet, epoch);
       return packet.messageId;

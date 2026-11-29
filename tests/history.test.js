@@ -44,3 +44,16 @@ test('malformed storage, quota errors and malformed envelopes are handled', () =
   assert.deepEqual(history.load('a').messages, []); assert.equal(history.save('a', [], []), false); assert.equal(errors, 2);
   assert.equal(validatePacket({ ...packet(1), sequence: 0 }), false); assert.equal(validatePacket({ ...packet(1), content: 'x'.repeat(8001) }), false);
 });
+
+test('local display order keeps received greeting above replies despite remote clock skew and survives reload', () => {
+  const hi = { ...packet(1, 9999999), senderId: 'b', receiverId: 'a', content: 'hi', localOrder: 1 };
+  const ok = { ...packet(1, 100), content: 'Ok', localOrder: 2 };
+  const smile = { ...packet(2, 101), content: '=)))', localOrder: 3 };
+  assert.deepEqual(orderMessages([smile, hi, ok]).map(m => m.content), ['hi', 'Ok', '=)))']);
+  const values = new Map();
+  const history = createHistory({ storage: { getItem: k => values.get(k), setItem: (k,v) => values.set(k,v) } });
+  history.save('a', [hi, ok, smile], []);
+  assert.deepEqual(history.load('a').messages.map(m => m.content), ['hi', 'Ok', '=)))']);
+  const acknowledged = { ...ok, deliveries: { b: { status: 'RECEIVED', deliveryMode: 'DIRECT' } } };
+  assert.deepEqual(orderMessages([hi, acknowledged, smile]).map(m => m.content), ['hi', 'Ok', '=)))']);
+});

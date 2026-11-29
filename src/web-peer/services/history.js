@@ -13,7 +13,7 @@ export function createHistory({ storage = browserStorage('localStorage'), onErro
         if (!value || value.version !== 1 || !Array.isArray(value.messages)) return { messages: [], seen: [] };
         const unique = new Map();
         for (const row of value.messages) {
-          if (!validatePacket(row) || row.type === 'ACK') continue;
+          if (!validatePacket(row) || row.type !== 'CHAT_MESSAGE') continue;
           if (row.senderId !== owner && row.receiverId !== owner) continue;
           const deliveries = row.deliveries && typeof row.deliveries === 'object' ? Object.fromEntries(Object.entries(row.deliveries).map(([id, item]) => [id, {
             status: ['SENDING', 'SENT', 'FORWARDED'].includes(item?.status) ? 'FAILED' : item?.status === 'RECEIVED' ? 'RECEIVED' : 'FAILED',

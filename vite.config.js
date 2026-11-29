@@ -6,6 +6,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    allowedHosts: ['toolkit-alloy-correction-bone.trycloudflare.com'],
   },
   preview: { port: 5173, strictPort: true },
 });

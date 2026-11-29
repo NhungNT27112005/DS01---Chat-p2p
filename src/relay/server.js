@@ -46,8 +46,8 @@ export function createRelayServer({ secret = getSecret(), signalingUrl = process
         const target = peers.get(packet.receiverId);
         if (!target?.connected || target.data.ticket?.expiresAt <= Date.now() || target.data.ticket?.registrationId !== receiver?.registrationId) return reject('Peer đích chưa kết nối relay hoặc đang offline.');
         // Whitelist the envelope. The content and IDs are preserved verbatim.
-        const { version, type, messageId, sessionId, senderId, receiverId, sequence, timestamp, content, ackFor } = packet;
-        const forwarded = { version, type, messageId, sessionId, senderId, receiverId, sequence, timestamp, content, deliveryMode: 'RELAY', ...(type === 'ACK' ? { ackFor } : {}) };
+        const { version, type, messageId, sessionId, senderId, receiverId, sequence, timestamp, content, ackFor, logicalTime } = packet;
+        const forwarded = { version, type, messageId, sessionId, senderId, receiverId, sequence, timestamp, content, deliveryMode: 'RELAY', ...(logicalTime === undefined ? {} : { logicalTime }), ...(type === 'ACK' ? { ackFor } : {}) };
         target.emit('relay:packet', forwarded);
         metrics.forwarded++; metrics.bytes += bytes;
         log('[relay] FORWARD', type, senderId, '->', receiverId, messageId);
